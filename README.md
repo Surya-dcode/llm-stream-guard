@@ -2,11 +2,13 @@
 
 [![CI](https://github.com/Surya-dcode/llm-stream-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/Surya-dcode/llm-stream-guard/actions/workflows/ci.yml)
 
-llm-stream-guard streams text from an LLM provider through your own backend to a browser, and makes sure the browser can always tell a finished answer from a failed one. The server is a small FastAPI app that sends typed Server-Sent Events and ends every stream with exactly one `done` or `error` event. The client is a dependency-free JavaScript module that shows the text while it arrives and only lets you save it after a verified `done`. A fake provider with switchable failures (rate limits, TLS resets, timeouts, truncation, bad chunks) lets everything run without an API key.
+Once a streaming endpoint has sent its 200 and some text, an upstream failure can only show up in the body, so a naive browser client can end up saving an error message or a cut-off answer as if it were the real result.
+
+llm-stream-guard streams text from an LLM provider through your own backend to a browser and makes sure the browser can always tell a finished answer from a failed one. The server is a small FastAPI app that sends typed Server-Sent Events and ends every stream with exactly one `done` or `error` event. The client is a dependency-free JavaScript module that shows the text while it arrives and only lets you save it after a verified `done`. A fake provider with switchable failures (rate limits, TLS resets, timeouts, truncation, bad chunks) lets everything run without an API key.
 
 ## The problem
 
-A streaming endpoint sends its HTTP status and headers before the first token. Once the 200 and some text have gone out, the status can no longer change. If the upstream then fails (a 429 in the middle of the stream, an overloaded provider, a TLS error such as "bad record MAC", a timeout, a dropped connection), a typical plain-text endpoint has one place left to report it, the body:
+A streaming endpoint sends its HTTP status and headers before the first token. Once the 200 and some text have gone out, the status can no longer change. If the upstream then fails (a 429 in the middle of the stream, an overloaded provider, a TLS error such as "bad record MAC", a timeout, a dropped connection), a typical plain-text endpoint has only one place left to report it, which is the body:
 
 ```
 to decide about the new delivery schedule, the team needs to look
@@ -19,8 +21,8 @@ The browser sees `resp.ok === true`, appends every chunk, reaches the end of the
 ## The design
 
 1. **Framed stream.** The response is `text/event-stream` with typed events. `start` carries a request id, `delta` carries text, `error` carries a stable code, and `done` carries the finish reason, token counts and the byte length and checksum of all the text sent. A stream that ends without `done` is incomplete by definition, whatever the transport said.
-2. **Server.** Retry the upstream only when no text has been forwarded yet and the failure is at the connection level. After the first token, never retry (a second answer would be glued onto the first); send `error` with `partial: true` instead. Send heartbeat comments while the upstream is quiet, give up after an idle timeout, and map every failure to a fixed code.
-3. **Client.** Parse the stream incrementally, show the text so far, and treat only `done` as success. `final()` resolves on `done` and rejects on `error`, on a network failure and on end of body without `done`. `commitOnDone` keeps the previous saved value, puts it back on failure, and calls `save` only on success.
+2. **Server.** The server retries the upstream only when no text has been forwarded yet and the failure is at the connection level. After the first token it never retries, since a second answer would be glued onto the first, and sends `error` with `partial: true` instead. It sends heartbeat comments while the upstream is quiet, gives up after an idle timeout, and maps every failure to a fixed code.
+3. **Client.** The client parses the stream incrementally, shows the text so far, and treats only `done` as success. `final()` resolves on `done` and rejects on `error`, on a network failure and on end of body without `done`. `commitOnDone` keeps the previous saved value, puts it back on failure, and calls `save` only on success.
 
 ```
  browser (stream-guard.js)          server (guarded_stream)               LLM provider
@@ -82,7 +84,7 @@ With that server running, this script sends every scenario through both clients 
 node examples/compare_clients.mjs http://127.0.0.1:8000
 ```
 
-Its output with the default settings:
+Here is its output with the default settings:
 
 | Scenario | Naive client saved | Guarded client saved | Guarded error code |
 |---|---|---|---|
@@ -101,7 +103,7 @@ In `reset_before_first_token` the guarded server retried the upstream once and f
 
 ## Wire format
 
-What `curl -N` shows for the `rate_limit_mid_stream` scenario (most deltas removed):
+Here is what `curl -N` shows for the `rate_limit_mid_stream` scenario, with most deltas removed:
 
 ```
 HTTP/1.1 200 OK
@@ -125,7 +127,7 @@ event: error
 data: {"code":"rate_limited","message":"upstream returned 429 (rate limit exceeded)","retryable":true,"partial":true,"attempts":1}
 ```
 
-And the end of a stream that finished after a quiet period:
+And here is the end of a stream that finished after a quiet period:
 
 ```
 event: delta
@@ -300,14 +302,14 @@ CI (`.github/workflows/ci.yml`) runs ruff and pytest on Python 3.11 and 3.12, wi
 
 ## Limitations
 
-- **No resume.** A failed stream starts again from the beginning. SSE has `Last-Event-ID` for resuming, but that needs the server to keep generated text per request, and the provider cannot continue a generation it already dropped.
-- **Errors before the first token still arrive with a 200.** The server sends `start` before calling the provider so heartbeats can flow during a slow first token. The alternative is to wait for the first token before sending headers, which lets early failures use real status codes but sends no heartbeats until then.
-- **Proxies can still buffer.** The response sets `Cache-Control: no-cache` and `X-Accel-Buffering: no`, but a proxy or compression middleware that buffers responses will still hold events back, so test the stream through your own infrastructure.
-- **A simple retry policy.** There is one fixed `retry_delay` and no backoff schedule, and nothing is retried after the first token.
-- **The checksum is not a security feature.** FNV-1a detects lost or reordered text, but anyone who can change the text in transit can also recompute the hash.
-- **The client keeps every event in memory** until the stream object is dropped, so several loops can replay them. Memory grows with the length of the output.
-- **The fake provider is not a language model.** Its "rewrite" is a handful of regex edits, so tests can compare output exactly.
-- **No authentication or rate limiting** on the endpoints. Put the app behind your own before exposing it.
+- There is no resume. A failed stream starts again from the beginning. SSE has `Last-Event-ID` for resuming, but that needs the server to keep generated text per request, and the provider cannot continue a generation it already dropped.
+- Errors before the first token still arrive with a 200. The server sends `start` before calling the provider so heartbeats can flow during a slow first token. The alternative is to wait for the first token before sending headers, which lets early failures use real status codes but sends no heartbeats until then.
+- Proxies can still buffer. The response sets `Cache-Control: no-cache` and `X-Accel-Buffering: no`, but a proxy or compression middleware that buffers responses will still hold events back, so test the stream through your own infrastructure.
+- The retry policy is simple. There is one fixed `retry_delay` and no backoff schedule, and nothing is retried after the first token.
+- The checksum is not a security feature. FNV-1a detects lost or reordered text, but anyone who can change the text in transit can also recompute the hash.
+- The client keeps every event in memory until the stream object is dropped, so several loops can replay them. Memory grows with the length of the output.
+- The fake provider is not a language model. Its "rewrite" is a handful of regex edits, so tests can compare output exactly.
+- The endpoints have no authentication or rate limiting. Put the app behind your own before exposing it.
 
 ## License
 
