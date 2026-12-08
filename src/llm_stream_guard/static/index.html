@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>llm-stream-guard demo</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main>
+    <h1>llm-stream-guard demo</h1>
+    <p class="lede">
+      The text streams into the box as it arrives. It is saved only when the server sends
+      <code>done</code>. On any failure the box goes back to what it was, and the saved
+      value does not change.
+    </p>
+
+    <label for="doc">Paragraph</label>
+    <textarea id="doc" rows="7" spellcheck="false"></textarea>
+
+    <div class="controls">
+      <label>Failure
+        <select id="scenario"></select>
+      </label>
+      <label>Client
+        <select id="client">
+          <option value="guarded">Guarded (event stream)</option>
+          <option value="naive" disabled>Naive (plain text)</option>
+        </select>
+      </label>
+      <button id="rewrite" type="button">Rewrite this paragraph</button>
+    </div>
+    <p id="naive-hint" class="hint" hidden>
+      Run <code>python examples/naive_server.py</code> instead of <code>llm-stream-guard serve</code>
+      to try the naive client.
+    </p>
+
+    <p id="status" class="status" role="status"></p>
+
+    <section>
+      <h2>Saved value <span id="save-count" class="count"></span></h2>
+      <pre id="saved"></pre>
+    </section>
+
+    <section>
+      <h2>Events</h2>
+      <ol id="log" class="log"></ol>
+    </section>
+  </main>
+  <script type="module" src="/static/js/demo.js"></script>
+</body>
+</html>
